@@ -335,7 +335,6 @@ class MainActivity : AppCompatActivity() {
         var socket: BluetoothSocket? = null
         try {
             socket = device.createRfcommSocketToServiceRecord(UUID.fromString(SPP_UUID))
-            adapter.cancelDiscovery()
             socket.connect()
             val out = socket.outputStream
             for ((index, page) in pages.withIndex()) {
