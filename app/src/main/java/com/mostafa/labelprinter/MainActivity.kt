@@ -50,12 +50,14 @@ class MainActivity : AppCompatActivity() {
         const val DEFAULT_WIDTH_MM = 99
         const val DEFAULT_HEIGHT_MM = 50
         const val DEFAULT_GAP_MM = 2
+        const val DEFAULT_ROTATE = true // this printer needs the label rotated 90°
 
         const val PREFS = "label_printer_prefs"
         const val PREF_DPI = "printer_dpi"
         const val PREF_WIDTH_MM = "label_width_mm"
         const val PREF_HEIGHT_MM = "label_height_mm"
         const val PREF_GAP_MM = "gap_mm"
+        const val PREF_ROTATE = "rotate_90"
         private const val PREF_PRINTER_MAC = "printer_mac"
 
         private const val SPP_UUID = "00001101-0000-1000-8000-00805F9B34FB"
@@ -68,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private fun getWidthMm(): Int = prefs().getInt(PREF_WIDTH_MM, DEFAULT_WIDTH_MM)
     private fun getHeightMm(): Int = prefs().getInt(PREF_HEIGHT_MM, DEFAULT_HEIGHT_MM)
     private fun getGapMm(): Int = prefs().getInt(PREF_GAP_MM, DEFAULT_GAP_MM)
+    private fun getRotate(): Boolean = prefs().getBoolean(PREF_ROTATE, DEFAULT_ROTATE)
 
     private lateinit var tvFileName: TextView
     private lateinit var tvStatus: TextView
@@ -263,9 +266,25 @@ class MainActivity : AppCompatActivity() {
                     val srcRect = android.graphics.Rect(0, 0, widthPx, heightPx)
                     page.render(bitmap, srcRect, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
-                    val tsplBytes = buildTsplForBitmap(bitmap)
+                    val finalBitmap: Bitmap
+                    val mmWidthForHeader: Int
+                    val mmHeightForHeader: Int
+                    if (getRotate()) {
+                        val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+                        finalBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                        bitmap.recycle()
+                        // width/height swapped after a 90° rotation
+                        mmWidthForHeader = getHeightMm()
+                        mmHeightForHeader = getWidthMm()
+                    } else {
+                        finalBitmap = bitmap
+                        mmWidthForHeader = getWidthMm()
+                        mmHeightForHeader = getHeightMm()
+                    }
+
+                    val tsplBytes = buildTsplForBitmap(finalBitmap, mmWidthForHeader, mmHeightForHeader)
                     result.add(tsplBytes)
-                    bitmap.recycle()
+                    finalBitmap.recycle()
                 }
             }
         }
@@ -279,12 +298,15 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Packs a bitmap into TSPL's BITMAP command: 1 bit per pixel, MSB first,
-     * row-padded to a whole byte. Bit = 1 means "print a black dot".
+     * row-padded to a whole byte.
      *
-     * NOTE: if the print comes out inverted (white text on black), flip the
-     * threshold comparison below (isDark condition).
+     * NOTE ON POLARITY: the TSPL spec says bit=1 means "print a black dot",
+     * but this specific PT-260 unit was confirmed (real test print) to invert
+     * that -- it prints a dot when the bit is 0. The condition below is
+     * written for THIS printer's observed behavior. If a different printer
+     * ever comes out inverted again, flip the condition back.
      */
-    private fun buildTsplForBitmap(bitmap: Bitmap): ByteArray {
+    private fun buildTsplForBitmap(bitmap: Bitmap, mmWidth: Int, mmHeight: Int): ByteArray {
         val width = bitmap.width
         val height = bitmap.height
         val widthBytes = (width + 7) / 8
@@ -302,8 +324,8 @@ class MainActivity : AppCompatActivity() {
                         val g = Color.green(pixel)
                         val bl = Color.blue(pixel)
                         val luminance = (r + g + bl) / 3
-                        val isDark = luminance < 128
-                        if (isDark) {
+                        val isLight = luminance >= 128
+                        if (isLight) {
                             b = b or (1 shl (7 - bit))
                         }
                     }
@@ -313,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val header = buildString {
-            append("SIZE ${getWidthMm()} mm,${getHeightMm()} mm\r\n")
+            append("SIZE $mmWidth mm,$mmHeight mm\r\n")
             append("GAP ${getGapMm()} mm,0 mm\r\n")
             append("DIRECTION 0\r\n")
             append("CLS\r\n")

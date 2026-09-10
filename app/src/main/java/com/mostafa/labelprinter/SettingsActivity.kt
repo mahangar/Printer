@@ -3,6 +3,7 @@ package com.mostafa.labelprinter
 import android.content.Context
 import android.os.Bundle
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -19,11 +20,13 @@ class SettingsActivity : AppCompatActivity() {
         val etWidth = findViewById<EditText>(R.id.etWidth)
         val etHeight = findViewById<EditText>(R.id.etHeight)
         val etGap = findViewById<EditText>(R.id.etGap)
+        val cbRotate = findViewById<CheckBox>(R.id.cbRotate)
 
         etDpi.setText(prefs.getInt(MainActivity.PREF_DPI, MainActivity.DEFAULT_DPI).toString())
         etWidth.setText(prefs.getInt(MainActivity.PREF_WIDTH_MM, MainActivity.DEFAULT_WIDTH_MM).toString())
         etHeight.setText(prefs.getInt(MainActivity.PREF_HEIGHT_MM, MainActivity.DEFAULT_HEIGHT_MM).toString())
         etGap.setText(prefs.getInt(MainActivity.PREF_GAP_MM, MainActivity.DEFAULT_GAP_MM).toString())
+        cbRotate.isChecked = prefs.getBoolean(MainActivity.PREF_ROTATE, MainActivity.DEFAULT_ROTATE)
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
             val dpi = etDpi.text.toString().toIntOrNull()
@@ -41,6 +44,7 @@ class SettingsActivity : AppCompatActivity() {
                 .putInt(MainActivity.PREF_WIDTH_MM, width)
                 .putInt(MainActivity.PREF_HEIGHT_MM, height)
                 .putInt(MainActivity.PREF_GAP_MM, gap)
+                .putBoolean(MainActivity.PREF_ROTATE, cbRotate.isChecked)
                 .apply()
 
             Toast.makeText(this, "ذخیره شد ✓", Toast.LENGTH_SHORT).show()
