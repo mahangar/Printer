@@ -227,10 +227,10 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             try {
-                val tsplBytesPerPage = renderPdfToTsplPages(uri)
+                val (bitmaps, mmSize) = renderPdfPages(uri)
                 updateStatus("در حال اتصال به پرینتر...")
-                sendPagesOverBluetooth(mac, tsplBytesPerPage)
-                updateStatus("چاپ با موفقیت انجام شد ✓ (${tsplBytesPerPage.size} لیبل)")
+                sendPagesOverBluetooth(mac, bitmaps, mmSize)
+                updateStatus("چاپ با موفقیت انجام شد ✓ (${bitmaps.size} لیبل)")
             } catch (e: Exception) {
                 updateStatus("خطا: ${e.message}")
             } finally {
@@ -244,15 +244,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Renders every page of the PDF to a monochrome bitmap sized for the label,
-     * then wraps each one in a complete TSPL command sequence ready to stream
-     * to the printer.
+     * Renders every page of the PDF to a monochrome bitmap sized for the label.
+     * Returns the rendered bitmaps plus the (mm) label size to use for the
+     * one-time SIZE/GAP header -- all pages share the same physical label size.
      */
-    private fun renderPdfToTsplPages(uri: Uri): List<ByteArray> {
+    private fun renderPdfPages(uri: Uri): Pair<List<Bitmap>, Pair<Int, Int>> {
         val pfd: ParcelFileDescriptor = contentResolver.openFileDescriptor(uri, "r")
             ?: throw IllegalStateException("فایل باز نشد")
 
-        val result = mutableListOf<ByteArray>()
+        val bitmaps = mutableListOf<Bitmap>()
+        var mmWidthForHeader = getWidthMm()
+        var mmHeightForHeader = getHeightMm()
 
         PdfRenderer(pfd).use { renderer ->
             val widthPx = mmToPx(getWidthMm())
@@ -266,39 +268,46 @@ class MainActivity : AppCompatActivity() {
                     val srcRect = android.graphics.Rect(0, 0, widthPx, heightPx)
                     page.render(bitmap, srcRect, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
-                    val finalBitmap: Bitmap
-                    val mmWidthForHeader: Int
-                    val mmHeightForHeader: Int
                     if (getRotate()) {
                         val matrix = android.graphics.Matrix().apply { postRotate(90f) }
-                        finalBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
                         bitmap.recycle()
+                        bitmaps.add(rotated)
                         // width/height swapped after a 90° rotation
                         mmWidthForHeader = getHeightMm()
                         mmHeightForHeader = getWidthMm()
                     } else {
-                        finalBitmap = bitmap
+                        bitmaps.add(bitmap)
                         mmWidthForHeader = getWidthMm()
                         mmHeightForHeader = getHeightMm()
                     }
-
-                    val tsplBytes = buildTsplForBitmap(finalBitmap, mmWidthForHeader, mmHeightForHeader)
-                    result.add(tsplBytes)
-                    finalBitmap.recycle()
                 }
             }
         }
         pfd.close()
-        return result
+        return Pair(bitmaps, Pair(mmWidthForHeader, mmHeightForHeader))
     }
 
     private fun mmToPx(mm: Int): Int {
         return Math.round(mm / 25.4f * getDpi())
     }
 
+    private fun buildSizeHeader(mmWidth: Int, mmHeight: Int): ByteArray {
+        val header = buildString {
+            append("SIZE $mmWidth mm,$mmHeight mm\r\n")
+            append("GAP ${getGapMm()} mm,0 mm\r\n")
+            append("DIRECTION 0\r\n")
+        }
+        return header.toByteArray(Charsets.US_ASCII)
+    }
+
     /**
      * Packs a bitmap into TSPL's BITMAP command: 1 bit per pixel, MSB first,
-     * row-padded to a whole byte.
+     * row-padded to a whole byte. Does NOT include SIZE/GAP -- those are sent
+     * once for the whole batch (see buildSizeHeader), not per label. Sending
+     * SIZE/GAP again before every single label was making the printer re-run
+     * its gap calibration each time, which wasted a blank label between every
+     * real one.
      *
      * NOTE ON POLARITY: the TSPL spec says bit=1 means "print a black dot",
      * but this specific PT-260 unit was confirmed (real test print) to invert
@@ -306,7 +315,7 @@ class MainActivity : AppCompatActivity() {
      * written for THIS printer's observed behavior. If a different printer
      * ever comes out inverted again, flip the condition back.
      */
-    private fun buildTsplForBitmap(bitmap: Bitmap, mmWidth: Int, mmHeight: Int): ByteArray {
+    private fun buildTsplForBitmap(bitmap: Bitmap): ByteArray {
         val width = bitmap.width
         val height = bitmap.height
         val widthBytes = (width + 7) / 8
@@ -334,13 +343,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val header = buildString {
-            append("SIZE $mmWidth mm,$mmHeight mm\r\n")
-            append("GAP ${getGapMm()} mm,0 mm\r\n")
-            append("DIRECTION 0\r\n")
-            append("CLS\r\n")
-            append("BITMAP 0,0,$widthBytes,$height,0,")
-        }
+        val header = "CLS\r\nBITMAP 0,0,$widthBytes,$height,0,"
 
         val out = ByteArrayOutputStream()
         out.write(header.toByteArray(Charsets.US_ASCII))
@@ -349,7 +352,7 @@ class MainActivity : AppCompatActivity() {
         return out.toByteArray()
     }
 
-    private fun sendPagesOverBluetooth(mac: String, pages: List<ByteArray>) {
+    private fun sendPagesOverBluetooth(mac: String, bitmaps: List<Bitmap>, mmSize: Pair<Int, Int>) {
         val adapter = BluetoothAdapter.getDefaultAdapter()
             ?: throw IllegalStateException("بلوتوث در دسترس نیست")
         val device = adapter.getRemoteDevice(mac)
@@ -359,11 +362,18 @@ class MainActivity : AppCompatActivity() {
             socket = device.createRfcommSocketToServiceRecord(UUID.fromString(SPP_UUID))
             socket.connect()
             val out = socket.outputStream
-            for ((index, page) in pages.withIndex()) {
-                updateStatus("در حال چاپ لیبل ${index + 1} از ${pages.size}...")
-                out.write(page)
+
+            // SIZE/GAP sent exactly once for the whole batch
+            out.write(buildSizeHeader(mmSize.first, mmSize.second))
+            out.flush()
+            Thread.sleep(300)
+
+            for ((index, bitmap) in bitmaps.withIndex()) {
+                updateStatus("در حال چاپ لیبل ${index + 1} از ${bitmaps.size}...")
+                out.write(buildTsplForBitmap(bitmap))
                 out.flush()
-                Thread.sleep(300) // small pause between labels so the printer keeps up
+                bitmap.recycle()
+                Thread.sleep(1500) // give the printer time to actually print+feed+cut before the next job
             }
         } finally {
             try {
