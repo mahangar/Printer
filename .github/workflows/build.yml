@@ -3,7 +3,12 @@ name: Build APK
 on:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch: {}
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -22,6 +27,9 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Test TSPL encoder
+        run: bash tests/run.sh
+
       - name: Build debug APK
         run: gradle assembleDebug
 
@@ -30,3 +38,37 @@ jobs:
         with:
           name: LabelPrinter-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+  publish-v1-1-0:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: labelprinter-v1-1-0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: LabelPrinter-debug-apk
+          path: release
+      - name: Publish version 1.1.0 pre-release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! grep -Eq '^[[:space:]]*versionName "1\.1\.0"[[:space:]]*$' app/build.gradle; then
+            echo "Version changed; not publishing v1.1.0."
+            exit 0
+          fi
+          if gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.1.0 already exists; leaving it unchanged."
+            exit 0
+          fi
+          mv release/app-debug.apk release/LabelPrinter-1.1.0-debug.apk
+          gh release create v1.1.0 release/LabelPrinter-1.1.0-debug.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "LabelPrinter 1.1.0 (test build)" \
+            --notes "Android debug APK built by CI after encoder tests. Includes per-page PDF processing, configurable printer polarity, corrected row padding, setting validation, and bilingual project documentation. Physical-printer testing is still required. Test signing may differ from earlier installations."

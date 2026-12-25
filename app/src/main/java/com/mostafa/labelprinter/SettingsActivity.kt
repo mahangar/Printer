@@ -21,6 +21,8 @@ class SettingsActivity : AppCompatActivity() {
         val etHeight = findViewById<EditText>(R.id.etHeight)
         val etGap = findViewById<EditText>(R.id.etGap)
         val cbRotate = findViewById<CheckBox>(R.id.cbRotate)
+        val cbLightBitOne = findViewById<CheckBox>(R.id.cbLightBitOne)
+        cbLightBitOne.isChecked = prefs.getBoolean(MainActivity.PREF_LIGHT_BIT_ONE, true)
 
         etDpi.setText(prefs.getInt(MainActivity.PREF_DPI, MainActivity.DEFAULT_DPI).toString())
         etWidth.setText(prefs.getInt(MainActivity.PREF_WIDTH_MM, MainActivity.DEFAULT_WIDTH_MM).toString())
@@ -39,12 +41,18 @@ class SettingsActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
+            if (!TsplEncoder.validSettings(dpi, width, height, gap)) {
+                Toast.makeText(this, "DPI: ۱۰۰ تا ۶۰۰، عرض: ۱۰ تا ۱۵۰، ارتفاع: ۱۰ تا ۲۰۰، گپ: ۰ تا ۳۰ میلی‌متر؛ اندازه پیکسلی حداکثر ۸ میلیون.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+
             prefs.edit()
                 .putInt(MainActivity.PREF_DPI, dpi)
                 .putInt(MainActivity.PREF_WIDTH_MM, width)
                 .putInt(MainActivity.PREF_HEIGHT_MM, height)
                 .putInt(MainActivity.PREF_GAP_MM, gap)
                 .putBoolean(MainActivity.PREF_ROTATE, cbRotate.isChecked)
+                .putBoolean(MainActivity.PREF_LIGHT_BIT_ONE, cbLightBitOne.isChecked)
                 .apply()
 
             Toast.makeText(this, "ذخیره شد ✓", Toast.LENGTH_SHORT).show()
