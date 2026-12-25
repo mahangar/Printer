@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,16 +13,12 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 
 /**
@@ -58,6 +53,7 @@ class MainActivity : AppCompatActivity() {
         const val PREF_HEIGHT_MM = "label_height_mm"
         const val PREF_GAP_MM = "gap_mm"
         const val PREF_ROTATE = "rotate_90"
+        const val PREF_LIGHT_BIT_ONE = "light_bit_one"
         private const val PREF_PRINTER_MAC = "printer_mac"
 
         private const val SPP_UUID = "00001101-0000-1000-8000-00805F9B34FB"
@@ -77,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPrint: Button
 
     private var pdfUri: Uri? = null
+    private var printing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             pdfUri = uri
             tvFileName.text = "فایل دریافت شد ✓"
-            btnPrint.isEnabled = getSavedPrinterMac() != null
+            btnPrint.isEnabled = !printing && pdfUri != null && getSavedPrinterMac() != null
             if (getSavedPrinterMac() == null) {
                 tvStatus.text = "اول باید پرینتر رو انتخاب کنی"
             }
@@ -132,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK) {
             pdfUri = data?.data
             tvFileName.text = "فایل انتخاب شد ✓"
-            btnPrint.isEnabled = getSavedPrinterMac() != null
+            btnPrint.isEnabled = !printing && pdfUri != null && getSavedPrinterMac() != null
         }
     }
 
@@ -199,7 +196,7 @@ class MainActivity : AppCompatActivity() {
                 val chosen = devicesList[which]
                 saveSelectedPrinterMac(chosen.address)
                 tvStatus.text = "پرینتر انتخاب شد: ${chosen.name}"
-                btnPrint.isEnabled = pdfUri != null
+                btnPrint.isEnabled = !printing && pdfUri != null
             }
             .show()
     }
@@ -217,24 +214,43 @@ class MainActivity : AppCompatActivity() {
     private fun printCurrentPdf() {
         val uri = pdfUri
         val mac = getSavedPrinterMac()
+        if (printing) return
         if (uri == null || mac == null) {
             Toast.makeText(this, "اول فایل و پرینتر رو انتخاب کن", Toast.LENGTH_SHORT).show()
             return
         }
 
+        val dpi = getDpi()
+        val width = getWidthMm()
+        val height = getHeightMm()
+        val gap = getGapMm()
+        val rotate = getRotate()
+        val lightBitOne = prefs().getBoolean(PREF_LIGHT_BIT_ONE, true)
+        if (!TsplEncoder.validSettings(dpi, width, height, gap)) {
+            Toast.makeText(this, "اندازه یا رزولوشن چاپ نامعتبر است؛ تنظیمات را بررسی کنید.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestBtPermissionsThenPick()
+            return
+        }
+
+        printing = true
         btnPrint.isEnabled = false
         tvStatus.text = "در حال آماده‌سازی..."
-
         Thread {
             try {
-                val (bitmaps, mmSize) = renderPdfPages(uri)
-                updateStatus("در حال اتصال به پرینتر...")
-                sendPagesOverBluetooth(mac, bitmaps, mmSize)
-                updateStatus("چاپ با موفقیت انجام شد ✓ (${bitmaps.size} لیبل)")
+                val count = printPdf(uri, mac, dpi, width, height, gap, rotate, lightBitOne)
+                // SPP confirms transfer, not physical printing or paper availability.
+                updateStatus("ارسال $count لیبل به پرینتر انجام شد ✓")
             } catch (e: Exception) {
-                updateStatus("خطا: ${e.message}")
+                updateStatus("خطا: ${e.message ?: "ارسال ناموفق بود"}")
             } finally {
-                runOnUiThread { btnPrint.isEnabled = true }
+                runOnUiThread {
+                    printing = false
+                    btnPrint.isEnabled = pdfUri != null && getSavedPrinterMac() != null
+                }
             }
         }.start()
     }
@@ -243,143 +259,68 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread { tvStatus.text = text }
     }
 
-    /**
-     * Renders every page of the PDF to a monochrome bitmap sized for the label.
-     * Returns the rendered bitmaps plus the (mm) label size to use for the
-     * one-time SIZE/GAP header -- all pages share the same physical label size.
-     */
-    private fun renderPdfPages(uri: Uri): Pair<List<Bitmap>, Pair<Int, Int>> {
-        val pfd: ParcelFileDescriptor = contentResolver.openFileDescriptor(uri, "r")
-            ?: throw IllegalStateException("فایل باز نشد")
-
-        val bitmaps = mutableListOf<Bitmap>()
-        var mmWidthForHeader = getWidthMm()
-        var mmHeightForHeader = getHeightMm()
-
-        PdfRenderer(pfd).use { renderer ->
-            val widthPx = mmToPx(getWidthMm())
-            val heightPx = mmToPx(getHeightMm())
-
-            for (i in 0 until renderer.pageCount) {
-                renderer.openPage(i).use { page ->
-                    val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-                    // white background (thermal labels print black-on-white)
-                    bitmap.eraseColor(Color.WHITE)
-                    val srcRect = android.graphics.Rect(0, 0, widthPx, heightPx)
-                    page.render(bitmap, srcRect, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-
-                    if (getRotate()) {
-                        val matrix = android.graphics.Matrix().apply { postRotate(90f) }
-                        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-                        bitmap.recycle()
-                        bitmaps.add(rotated)
-                        // width/height swapped after a 90° rotation
-                        mmWidthForHeader = getHeightMm()
-                        mmHeightForHeader = getWidthMm()
-                    } else {
-                        bitmaps.add(bitmap)
-                        mmWidthForHeader = getWidthMm()
-                        mmHeightForHeader = getHeightMm()
-                    }
-                }
-            }
-        }
-        pfd.close()
-        return Pair(bitmaps, Pair(mmWidthForHeader, mmHeightForHeader))
-    }
-
-    private fun mmToPx(mm: Int): Int {
-        return Math.round(mm / 25.4f * getDpi())
-    }
-
-    private fun buildSizeHeader(mmWidth: Int, mmHeight: Int): ByteArray {
-        val header = buildString {
-            append("SIZE $mmWidth mm,$mmHeight mm\r\n")
-            append("GAP ${getGapMm()} mm,0 mm\r\n")
-            append("DIRECTION 0\r\n")
-        }
-        return header.toByteArray(Charsets.US_ASCII)
-    }
-
-    /**
-     * Packs a bitmap into TSPL's BITMAP command: 1 bit per pixel, MSB first,
-     * row-padded to a whole byte. Does NOT include SIZE/GAP -- those are sent
-     * once for the whole batch (see buildSizeHeader), not per label. Sending
-     * SIZE/GAP again before every single label was making the printer re-run
-     * its gap calibration each time, which wasted a blank label between every
-     * real one.
-     *
-     * NOTE ON POLARITY: the TSPL spec says bit=1 means "print a black dot",
-     * but this specific PT-260 unit was confirmed (real test print) to invert
-     * that -- it prints a dot when the bit is 0. The condition below is
-     * written for THIS printer's observed behavior. If a different printer
-     * ever comes out inverted again, flip the condition back.
-     */
-    private fun buildTsplForBitmap(bitmap: Bitmap): ByteArray {
-        val width = bitmap.width
-        val height = bitmap.height
-        val widthBytes = (width + 7) / 8
-
-        val bitmapData = ByteArray(widthBytes * height)
-
-        for (y in 0 until height) {
-            for (xByte in 0 until widthBytes) {
-                var b = 0
-                for (bit in 0 until 8) {
-                    val x = xByte * 8 + bit
-                    if (x < width) {
-                        val pixel = bitmap.getPixel(x, y)
-                        val r = Color.red(pixel)
-                        val g = Color.green(pixel)
-                        val bl = Color.blue(pixel)
-                        val luminance = (r + g + bl) / 3
-                        val isLight = luminance >= 128
-                        if (isLight) {
-                            b = b or (1 shl (7 - bit))
-                        }
-                    }
-                }
-                bitmapData[y * widthBytes + xByte] = b.toByte()
-            }
-        }
-
-        val header = "CLS\r\nBITMAP 0,0,$widthBytes,$height,0,"
-
-        val out = ByteArrayOutputStream()
-        out.write(header.toByteArray(Charsets.US_ASCII))
-        out.write(bitmapData)
-        out.write("\r\nPRINT 1\r\n".toByteArray(Charsets.US_ASCII))
-        return out.toByteArray()
-    }
-
-    private fun sendPagesOverBluetooth(mac: String, bitmaps: List<Bitmap>, mmSize: Pair<Int, Int>) {
+    /** Render and transmit one page at a time; memory does not grow with page count. */
+    private fun printPdf(
+        uri: Uri, mac: String, dpi: Int, widthMm: Int, heightMm: Int,
+        gap: Int, rotate: Boolean, lightBitOne: Boolean
+    ): Int {
+        val widthPx = TsplEncoder.mmToPixels(widthMm, dpi)
+        val heightPx = TsplEncoder.mmToPixels(heightMm, dpi)
         val adapter = BluetoothAdapter.getDefaultAdapter()
             ?: throw IllegalStateException("بلوتوث در دسترس نیست")
-        val device = adapter.getRemoteDevice(mac)
-
-        var socket: BluetoothSocket? = null
-        try {
-            socket = device.createRfcommSocketToServiceRecord(UUID.fromString(SPP_UUID))
-            socket.connect()
-            val out = socket.outputStream
-
-            // SIZE/GAP sent exactly once for the whole batch
-            out.write(buildSizeHeader(mmSize.first, mmSize.second))
-            out.flush()
-            Thread.sleep(300)
-
-            for ((index, bitmap) in bitmaps.withIndex()) {
-                updateStatus("در حال چاپ لیبل ${index + 1} از ${bitmaps.size}...")
-                out.write(buildTsplForBitmap(bitmap))
+        if (!adapter.isEnabled) throw IllegalStateException("بلوتوث خاموش است")
+        // PdfRenderer owns the descriptor on success. Close it ourselves on construction failure.
+        val descriptor = contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalStateException("فایل باز نشد")
+        val renderer = try {
+            PdfRenderer(descriptor)
+        } catch (e: Exception) {
+            descriptor.close()
+            throw e
+        }
+        renderer.use { pdf ->
+            val count = pdf.pageCount
+            if (count == 0) throw IllegalStateException("PDF صفحه‌ای ندارد")
+            updateStatus("در حال اتصال به پرینتر...")
+            val device = adapter.getRemoteDevice(mac)
+            device.createRfcommSocketToServiceRecord(UUID.fromString(SPP_UUID)).use { socket ->
+                socket.connect()
+                val out = socket.outputStream
+                out.write(TsplEncoder.sizeHeader(
+                    if (rotate) heightMm else widthMm,
+                    if (rotate) widthMm else heightMm,
+                    gap
+                ))
                 out.flush()
-                bitmap.recycle()
-                Thread.sleep(1500) // give the printer time to actually print+feed+cut before the next job
+                Thread.sleep(300)
+                for (i in 0 until count) {
+                    updateStatus("در حال ارسال لیبل ${i + 1} از $count...")
+                    val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+                    try {
+                        bitmap.eraseColor(Color.WHITE)
+                        pdf.openPage(i).use { page ->
+                            page.render(bitmap, android.graphics.Rect(0, 0, widthPx, heightPx), null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        }
+                        val output = if (rotate) {
+                            val matrix = android.graphics.Matrix().apply { postRotate(90f) }
+                            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                        } else bitmap
+                        try {
+                            val pixels = IntArray(output.width * output.height)
+                            output.getPixels(pixels, 0, output.width, 0, 0, output.width, output.height)
+                            out.write(TsplEncoder.bitmapCommand(pixels, output.width, output.height, lightBitOne))
+                            out.flush()
+                        } finally {
+                            if (output !== bitmap) output.recycle()
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    Thread.sleep(1500) // Allow printer to consume the last page before closing too.
+                }
             }
-        } finally {
-            try {
-                socket?.close()
-            } catch (_: Exception) {
-            }
+            return count
         }
     }
 }

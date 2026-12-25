@@ -7,8 +7,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/ic_menu_send"
-        android:label="چاپ لیبل"
+        android:icon="@drawable/ic_label_printer"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.LabelPrinter">
 

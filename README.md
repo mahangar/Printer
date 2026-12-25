@@ -1,37 +1,48 @@
-# اپ چاپ لیبل (LabelPrinter)
+# LabelPrinter
 
-## ساخت APK — روش ۱: GitHub Actions (توصیه‌شده، بدون نیاز به Android Studio/SDK محلی)
-1. یه ریپوی جدید توی گیت‌هاب بساز و این پوشه رو داخلش push کن (شامل پوشه‌ی `.github/workflows`).
-2. به محض push شدن روی برنچ `main`، گیت‌هاب خودکار workflow رو اجرا می‌کنه و APK رو می‌سازه.
-3. توی تب **Actions** ریپو، روی آخرین اجرا کلیک کن → پایین صفحه بخش **Artifacts** فایل `LabelPrinter-debug-apk` رو دانلود کن (یه zip هست که APK داخلشه).
-4. هر وقت کد رو عوض کردی و دوباره push کردی، یه APK جدید خودکار ساخته میشه — نیازی به نصب چیزی روی گوشی/ترمکس نیست.
-5. فایل APK نهایی رو برای دوستت بفرست (تلگرام/بلوتوث/هرچی).
+Android app for printing PDF shipping and product labels directly to a paired Bluetooth Classic thermal printer using TSPL. Built for small shops that print PDFs from their phones rather than a desktop computer.
 
-می‌تونی این کار رو از توی ترمکس هم انجام بدی — کافیه `git` نصب باشه تا push کنی؛ خود بیلد روی سرورهای گیت‌هاب انجام میشه، نه روی گوشی.
+[راهنمای فارسی](docs/README.fa.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
-## ساخت APK — روش ۲: Android Studio (اگه ترجیح میدی محلی بسازی)
-1. این پوشه رو با Android Studio باز کن (Open an existing project).
-2. صبر کن Gradle sync تموم بشه (اولین بار اینترنت لازم داره تا وابستگی‌ها دانلود بشن).
-3. از منو: Build → Build Bundle(s)/APK(s) → Build APK(s)
-4. فایل APK توی `app/build/outputs/apk/debug/app-debug.apk` ساخته میشه.
+## Features
 
-## استفاده (برای دوستت، بدون نیاز به دانش فنی)
-1. یک‌بار توی تنظیمات بلوتوث گوشی، پرینتر PT-260 رو پیر (pair) کنه — پین: `0000`
-2. اپ رو باز کنه، دکمه‌ی «انتخاب پرینتر» رو بزنه و PT-260 رو از لیست انتخاب کنه (فقط یک‌بار لازمه)
-3. فایل PDF لیبل رو یا از طریق تلگرام «اشتراک‌گذاری» کنه و اپ چاپ لیبل رو انتخاب کنه، یا از داخل اپ دکمه‌ی «انتخاب فایل» رو بزنه
-4. دکمه‌ی «چاپ» رو بزنه
+- Open a PDF from the system file picker or Android's Share menu.
+- Print multi-page PDFs using one page per label, with bounded memory per page.
+- Select a paired Bluetooth Classic (SPP) device and remember it locally.
+- Configure DPI, width, height, gap, rotation and raster polarity.
+- Send one SIZE/GAP header per batch to avoid repeated gap calibration.
+- No cloud service or network permission needed. PDF rendering and Bluetooth transfer happen on the device.
 
-اگه PDF چند صفحه باشه (چند لیبل)، اپ خودش همه رو پشت‌سرهم چاپ می‌کنه.
+## Compatibility
 
-## تنظیمات (بدون نیاز به بیلد جدید)
-داخل خود اپ، دکمه‌ی کوچیک «تنظیمات پیشرفته» پایین صفحه هست. از همون‌جا می‌تونی این مقادیر رو هر وقت خواستی عوض کنی، بدون این‌که کد رو تغییر بدی یا APK جدید بسازی:
-- **DPI** — رزولوشن پرینتر (پیش‌فرض ۲۰۳، یعنی ۸ نقطه در میلی‌متر). اگه لیبل بزرگ‌تر/کوچیک‌تر از حد چاپ شد، این رو تنظیم کن.
-- **عرض/ارتفاع لیبل (میلی‌متر)** — پیش‌فرض ۹۹×۵۰، برای هر تغییر آینده در سایز کاغذ.
-- **گپ بین لیبل‌ها (میلی‌متر)** — پیش‌فرض ۲. اگه لیبل‌ها جابه‌جا/کج میفتن، با اندازه‌ی واقعی گپ کاغذ هماهنگش کن.
+Android 7.0 (API 24) and later. Originally developed against the PT-260; other TSPL/SPP printers need device-specific testing. Bluetooth LE-only, ESC/POS and ZPL printers are not supported. The default 203 DPI, 99 × 50 mm, 2 mm gap, rotation and polarity reflect the original setup, not every printer.
 
-این مقادیر روی خود گوشی ذخیره می‌مونن (SharedPreferences)، پس فقط یک‌بار لازمه تنظیمش کنی.
+## Install / build
 
-اگه چاپ برعکس اومد (سفید روی سیاه)، این یکی واقعاً نیاز به تغییر کد داره — توی `MainActivity.kt` تابع `buildTsplForBitmap`، شرط `isDark` باید معکوس بشه، بعد از GitHub Actions یه نسخه‌ی جدید بساز.
+Download the latest test pre-release from [Releases](https://github.com/mahangar/Printer/releases) (when published), or a debug APK from a successful [GitHub Actions build](https://github.com/mahangar/Printer/actions) or build locally with JDK 17, Android SDK 34 and Gradle 8.5:
 
-## اولین تست
-پیشنهاد می‌کنم اول با همون یک فایل PDF تک‌صفحه‌ای که فرستادی تست کنی، اگه اندازه/تراز درست بود، برای دوستت بفرستی.
+```sh
+gradle assembleDebug
+```
+
+The APK is at `app/build/outputs/apk/debug/app-debug.apk`. Debug APKs are for testing, not production signing/distribution. Only install APKs from a source you trust.
+
+1. Pair the printer in Android Bluetooth settings.
+2. Open LabelPrinter and choose the paired printer; grant Nearby devices access if requested.
+3. Choose a PDF or share it to LabelPrinter.
+4. Check label dimensions and use a one-page test before batch printing.
+5. If the printed image is inverted, adjust the PT-260 polarity checkbox in Advanced settings.
+
+The "sent" message means transmission completed; the app does not receive a paper/print-completion acknowledgement from the printer.
+
+## Test
+
+```sh
+bash tests/run.sh
+```
+
+The pure Java encoder tests verify dimensions, bit order, row padding, configurable polarity, validation, and TSPL framing. GitHub Actions also builds the Android APK. Real printer compatibility and Android UI behavior require separate on-device testing.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party dependencies retain their own licenses.
